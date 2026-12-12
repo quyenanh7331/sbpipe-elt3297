@@ -1,0 +1,54 @@
+#!/bin/busybox sh
+export PATH=/bin
+/bin/busybox --install -s /bin
+mount -t proc proc /proc
+mount -t sysfs sysfs /sys
+mount -t devtmpfs devtmpfs /dev
+stty -onlcr
+exec 2>&1
+suite(){
+uname -rm
+cat /etc/os-release | head -1
+grep -c ^processor /proc/cpuinfo
+echo SBPIPE_START >/dev/kmsg
+insmod buggy.ko capacity=128 || return 1
+timeout -s KILL 5 /test >/buglog 2>&1
+rc=$?
+cat /buglog
+echo "TC05 buggy exit=$rc"
+grep -q pending /buglog && [ "$rc" = 137 ] || return 1
+rmmod sbpipe || return 1
+echo MUT01 PASS
+if insmod good.ko capacity=63; then return 1; fi
+echo TC00-invalid PASS
+insmod good.ko capacity=128 || return 1
+cat /sys/module/sbpipe/parameters/capacity
+/test || return 1
+exec 3</dev/sbpipe0
+if rmmod sbpipe; then return 1; fi
+exec 3<&-
+echo TC15 PASS
+rmmod sbpipe || return 1
+insmod good.ko || return 1
+ls -l /dev/sbpipe*
+grep sbpipe /proc/devices || return 1
+[ -c /dev/sbpipe0 ] && [ -c /dev/sbpipe1 ] && [ "$(cat /sys/module/sbpipe/parameters/capacity)" = 4096 ] || return 1
+echo TC00 PASS default=4096
+/test stress || return 1
+rmmod sbpipe || return 1
+for p in /dev/sbpipe0 /dev/sbpipe1 /sys/class/sbpipe /sys/module/sbpipe; do [ ! -e "$p" ] || return 1; done
+if grep sbpipe /proc/devices /proc/modules; then return 1; fi
+echo TC16 PASS
+dmesg >/kernel.log || return 1
+grep SBPIPE_START /kernel.log || return 1
+if sed -n '/SBPIPE_START/,$p' /kernel.log | grep -iE 'oops|BUG:|WARNING|panic|deadlock'; then return 1; fi
+echo TC17 PASS
+}
+echo TEST_BEGIN
+suite
+rc=$?
+echo FINAL_EXIT_CODE=$rc
+echo DMESG_BEGIN
+cat /kernel.log
+echo DMESG_END
+poweroff -f
